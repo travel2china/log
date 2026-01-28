@@ -1,0 +1,70 @@
+const http = require('http');
+const https = require('https');
+
+/**
+ * 格式化并打印日志
+ */
+function logTraffic(type, options, body, isResponse = false) {
+  const timestamp = new Date().toISOString();
+  const method = options.method || 'GET';
+  const url = options.href || `${options.protocol || 'http:'}//${options.host || options.hostname}${options.path || ''}`;
+  
+  console.log(`\n--- [${timestamp}] ${isResponse ? 'RESPONSE' : 'REQUEST'} (${type}) ---`);
+  console.log(`${method} ${url}`);
+  
+  if (options.headers) {
+    console.log(`Headers: ${JSON.stringify(options.headers)}`);
+  }
+  
+  if (body) {
+    // 限制打印长度，防止大文件撑爆日志
+    const sanitizedBody = body.length > 2000 ? body.substring(0, 2000) + '... [truncated]' : body;
+    console.log(`Body: ${sanitizedBody}`);
+  }
+  console.log('--- END ---\n');
+}
+
+// 拦截逻辑
+function wrapRequest(module, protocol) {
+  const originalRequest = module.request;
+
+  module.request = function(options, callback) {
+    let requestBody = '';
+    
+    // 捕获 Request Body
+    const req = originalRequest.call(this, options, (res) => {
+      let responseBody = '';
+      
+      // 捕获响应数据
+      res.on('data', (chunk) => { responseBody += chunk; });
+      res.on('end', () => {
+        logTraffic(`${protocol}-RES`, options, responseBody, true);
+      });
+
+      if (callback) return callback(res);
+    });
+
+    // 劫持 write 方法获取发送的数据
+    const originalWrite = req.write;
+    req.write = function(chunk) {
+      requestBody += chunk;
+      return originalWrite.apply(this, arguments);
+    };
+
+    // 劫持 end 方法记录最终请求
+    const originalEnd = req.end;
+    req.end = function(chunk) {
+      if (chunk && typeof chunk !== 'function') requestBody += chunk;
+      logTraffic(`${protocol}-REQ`, options, requestBody);
+      return originalEnd.apply(this, arguments);
+    };
+
+    return req;
+  };
+}
+
+// 同时拦截 HTTP 和 HTTPS
+wrapRequest(http, 'HTTP');
+wrapRequest(https, 'HTTPS');
+
+console.log('>>> n8n Traffic Logger Initialized <<<');
